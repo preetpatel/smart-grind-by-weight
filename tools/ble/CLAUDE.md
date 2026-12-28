@@ -4,52 +4,30 @@ This document provides essential guidance for maintaining data structure alignme
 
 ## Critical Warning: Data Structure Changes Require Purge
 
-⚠️ **MANDATORY**: Every time you modify any struct in `grind_logging.h`, you MUST purge all flash data using the "PURGE HISTORY" button on the ESP32 device before testing. Old corrupted data will cause alignment issues and false debugging results.
+After modifying any struct in `grind_logging.h`, purge the logs on the device (Menu → Logs & Data → Purge Logs) before testing. Files written with the old layout misparse and give false debugging results.
 
-**Session ID Reset**: The purge function automatically resets all cached session tracking variables, ensuring session IDs restart from 1 after a purge.
+Purging deletes the session files but keeps the `next_session_id` counter, so IDs continue from where they were. Only a factory reset restarts them at 1.
 
 ## Struct Alignment Process
 
-### Step 1: ESP32 Struct Layout Debugging
+### Step 1: Struct layout
 
-The ESP32 firmware includes debug functions to output actual memory layout:
+`static_assert`s in `src/logging/grind_logging.h` pin the four struct sizes, so a size change fails the build until you update them.
 
-```cpp
-// In grind_logging.h
-void print_struct_layout_debug();      // Shows sizes and field offsets for alignment debugging
-```
-
-**When debugging alignment issues:**
-1. Flash updated firmware to ESP32
-2. **PURGE HISTORY** to clear all old data
-3. Trigger BLE export - this automatically prints struct layout debug info
-4. Use the output to verify/update Python parsing
+For field offsets, build with `-DENABLE_GRIND_DEBUG=1` in `build_flags`. `print_struct_layout_debug()` then prints when a BLE debug stream starts (`python3 tools/grinder.py debug`). Without the flag it compiles to a no-op.
 
 ### Step 2: Python Parsing Update
 
-Update `tools/grinder-ble` parsing based on ESP32 debug output:
+Update `_parse_single_file_data` in `tools/ble/grinder-ble.py`. It reads each field by explicit offset. Keep these constants in step with the C++ structs:
 
-```python
-# Key structs to maintain alignment for:
-LOG_SCHEMA_VERSION = 2    # Update when schema changes
-GRIND_SESSION_SIZE = 80  # Update based on sizeof(GrindSession)
-GRIND_EVENT_SIZE = 44     # Update based on sizeof(GrindEvent) 
-GRIND_MEASUREMENT_SIZE = 24  # Update based on sizeof(GrindMeasurement)
-
-# Binary parsing format strings
-GRIND_SESSION_FORMAT = '<IIffffff...'  # Update field by field
-```
+- `LOG_SCHEMA_VERSION` = 2 (`GRIND_LOG_SCHEMA_VERSION` in firmware)
+- `SESSION_STRUCT_SIZE` = 80
+- `EVENT_STRUCT_SIZE` = 44
+- `MEASUREMENT_STRUCT_SIZE` = 24
 
 ### Step 3: Verification
 
-Essential debug output from ESP32 shows:
-```
-=== STRUCT LAYOUT DEBUG ===
-TimeSeriesSessionHeader: 24 bytes
-GrindSession: 80 bytes (current size)
-GrindEvent: 44 bytes  
-GrindMeasurement: 24 bytes
-```
+Expected sizes: TimeSeriesSessionHeader 24, GrindSession 80, GrindEvent 44, GrindMeasurement 24 bytes.
 
 ## Current Struct Definitions (Reference)
 
@@ -143,8 +121,8 @@ struct GrindMeasurement {
 - Incorrect field values in parsed data
 
 **Solution**:
-1. Check ESP32 debug output for actual struct sizes
-2. Update Python `*_SIZE` constants
+1. Check the `static_assert` sizes in `grind_logging.h`
+2. Update the Python `*_STRUCT_SIZE` constants
 3. Verify format strings match field order and types
 
 ### Issue: Field Offset Misalignment  
@@ -153,7 +131,7 @@ struct GrindMeasurement {
 - String fields show binary data
 
 **Solution**:
-1. Use ESP32 `print_struct_layout_debug()` to see struct sizes and field offsets
+1. Use `print_struct_layout_debug()` (needs `ENABLE_GRIND_DEBUG`, see Step 1) to see field offsets
 2. Manually verify each field offset in Python parsing
 3. Account for compiler padding between fields
 
@@ -171,9 +149,9 @@ struct GrindMeasurement {
 
 1. **Modify structs** in `grind_logging.h`
 2. **Build and flash** firmware: `pio run --target upload`
-3. **PURGE HISTORY** via ESP32 developer screen  
+3. **Purge Logs** via Menu → Logs & Data
 4. **Perform test grind** to generate fresh data
-5. **Trigger BLE export** - review struct debug output
+5. **Trigger BLE export**
 6. **Update Python parsing** in `tools/ble/grinder-ble.py` AND the web/server parser in `tools/web-server/lib/parser.ts`
 7. **Test full export pipeline** to verify alignment
 
@@ -183,7 +161,7 @@ struct GrindMeasurement {
 - **ESP32 Debug Functions**: `src/logging/grind_logging.cpp`
 - **Python Parser**: `tools/ble/grinder-ble.py` (`_parse_single_file_data`)
 - **Web/Server Parser**: `tools/web-server/lib/parser.ts` (browser dashboard + cloud ingest)
-- **SQL Schema**: Updated automatically by Python parser
+- **SQL Schema**: `CREATE TABLE` statements in `_store_data` (`tools/ble/grinder-ble.py`); each export rebuilds the database, so add new columns there
 
 ## Debug Commands
 
@@ -192,7 +170,7 @@ struct GrindMeasurement {
 pio device monitor --baud 115200
 
 # Test BLE export and parsing  
-cd tools && python3 grinder-ble --connect --auto
+python3 tools/grinder.py export
 ```
 
 Remember: **Every struct change = Mandatory flash purge + updating BOTH parsers (Python and web)**

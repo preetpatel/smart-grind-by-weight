@@ -54,7 +54,7 @@ python3 tools/grinder.py analyze
 
 **Idle Clock Face:** After `USER_SCREEN_AUTO_DIM_TIMEOUT_MS` of no touch *and* no weight movement, the screen fills with the wall clock (`src/ui/screens/idle_screen.*`); `USER_IDLE_CLOCK_DIM_DELAY_MS` later the backlight drops to the screensaver level and the clock stays. Deliberately **not** a `UIState` — it is a full-screen LVGL object created last on `lv_scr_act()` (after the status icon row) so it *covers* the UI rather than replacing it. The state machine, auto-start-on-cup and the status icons keep running underneath, so a cup placed on a sleeping grinder wakes the face on contact *and* still trips the existing settled-delta auto-start on that same placement. The object is `CLICKABLE`, so the waking tap is consumed instead of hitting the button beneath it. `ScreenTimeoutController` owns the whole "nobody is here" decision (both stages) and force-wakes from `UIManager::switch_to_state()`, so a screen raised from BLE (OTA, data export) is never stranded behind the face. Wake-on-weight uses `weight_range_exceeds(USER_IDLE_WAKE_WEIGHT_WINDOW_MS, USER_IDLE_WAKE_WEIGHT_THRESHOLD_G)` — a short 1.5 s window is what makes a 0.5 g threshold safe, since drift cannot move the reading that far that fast. Suppressed while grinding/calibrating/auto-tuning, during confirmations and the OTA/export views, under the blocking overlay, and whenever `TimeSync::is_synced()` is false (an unsynced device has no honest time to show and just dims as before). The face pixel-shifts every minute — the panel is AMOLED and this view can sit lit for hours. Toggle: Menu → Settings → Display → *Clock Face* (`clock` NVS namespace, key `idle_face`, default true, cached by `TimeSync` because the controller reads it every UI frame). The bean-level readout planned for this face slots into the same shifted container.
 
-**WiFi Provisioning:** Credentials arrive over BLE from the web app's WiFi & Backup panel (under My Grinder): `BLE_SYSINFO_WIFI_CONFIG_CHAR_UUID` (write-only: `[0x01][ssid]\0[pass]\0[tz_rule]\0[tz_name]\0` to set, `[0x02]` to forget) with JSON status readback on `BLE_SYSINFO_WIFI_STATUS_CHAR_UUID` (never contains the password). Stored in the `wifi` NVS namespace (`ssid`, `pass`, `enabled`, `tz_rule`, `tz_name`), plaintext by design (home-appliance threat model). The `tz_rule` is a POSIX TZ string derived in the browser (`tools/web-server/lib/client/tz-posix.ts`) from the browser's own DST knowledge; the firmware applies it via `setenv("TZ")`/`tzset()` so DST transitions happen locally with no network — it takes display precedence over the BLE clients' flat offset. Menu → Settings → WiFi has an enable toggle, status rows, and Forget Network. `WifiService` is deliberately a generic connection-window manager: phase-2 consumers (e.g. a session uploader firing on grind-complete) plug in without touching the lifecycle logic.
+**WiFi Provisioning:** Credentials arrive over BLE from the web app's WiFi & Backup panel (`/grinder/wifi`): `BLE_SYSINFO_WIFI_CONFIG_CHAR_UUID` (write-only: `[0x01][ssid]\0[pass]\0[tz_rule]\0[tz_name]\0` to set, `[0x02]` to forget) with JSON status readback on `BLE_SYSINFO_WIFI_STATUS_CHAR_UUID` (never contains the password). Stored in the `wifi` NVS namespace (`ssid`, `pass`, `enabled`, `tz_rule`, `tz_name`), plaintext by design (home-appliance threat model). The `tz_rule` is a POSIX TZ string derived in the browser (`tools/web-server/lib/client/tz-posix.ts`) from the browser's own DST knowledge; the firmware applies it via `setenv("TZ")`/`tzset()` so DST transitions happen locally with no network — it takes display precedence over the BLE clients' flat offset. Menu → Settings → WiFi has an enable toggle, status rows, and Forget Network. `WifiService` is deliberately a generic connection-window manager: phase-2 consumers (e.g. a session uploader firing on grind-complete) plug in without touching the lifecycle logic.
 
 ## Architecture
 
@@ -66,28 +66,28 @@ python3 tools/grinder.py analyze
 
 **Key Components:**
 - **HardwareManager**: Central hardware coordinator
-- **GrindController**: 9-phase state machine with predictive flow control, 10 pulse corrections with closed-loop flow feedback (each pulse's measured yield refines the flow estimate for the next, `pulse_flow_feedback.h`) and a cross-session pulse gain — a dimensionless EWMA of measured-vs-predicted pulse flow persisted in NVS (`pulse_gain`) that seeds the first pulse of every grind, since in-session feedback can only correct from the second pulse on — mechanical instability detection, post-completion top-up pulses (both modes), and two mid-grind failsafes that stop the motor and show an error: negative weight below −1 g once the motor has settled (`Err: neg wt`, the cup was lifted) and no accepted load-cell sample for `GRIND_SCALE_STALE_SAMPLE_TIMEOUT_MS` (`Err: no scale`, the ADC stopped converting — without it a dead HX711 would leave the motor running on a frozen weight until the grind timeout)
+- **GrindController**: state machine (phases listed under Grind Phases) with predictive flow control, 10 pulse corrections with closed-loop flow feedback (each pulse's measured yield refines the flow estimate for the next, `pulse_flow_feedback.h`) and a cross-session pulse gain — a dimensionless EWMA of measured-vs-predicted pulse flow persisted in NVS (`pulse_gain`) that seeds the first pulse of every grind, since in-session feedback can only correct from the second pulse on — mechanical instability detection, post-completion top-up pulses (both modes), and two mid-grind failsafes that stop the motor and show an error: negative weight below −1 g once the motor has settled (`Err: neg wt`, the cup was lifted) and no accepted load-cell sample for `GRIND_SCALE_STALE_SAMPLE_TIMEOUT_MS` (`Err: no scale`, the ADC stopped converting — without it a dead HX711 would leave the motor running on a frozen weight until the grind timeout)
 - **LoadCell (HX711)**: Multi-mode precision weight measurement (instant, smoothed, filtered), calibration flag, noise diagnostics. The bit-banged driver requires DOUT to go HIGH after the 25th clock, as the datasheet guarantees; a frame clocked out of a stalled or unpowered HX711 reads as all-zero bits, which normalises to 0x800000 and lands as roughly −168 g after tare (that exact number was observed when a supply sag at motor start froze the ADC). Such frames are rejected, the last good reading is kept, and `WeightSensor::sample_and_feed_filter()` skips the pass rather than re-timing the stale value; `ms_since_last_sample()` exposes the resulting sample age. A second fault produces *well-formed* wrong frames: the motor relay couples stray pulses into SCK, the HX711 counts pulses to pick its gain, and it goes quiet for its 400 ms settling time and then delivers one sample at the wrong gain (half the true code reads as about −90 g with a cup tared, channel B as about −196 g). `StepChangeGate` (`src/hardware/step_change_gate.h`) withholds any jump over 20 g until the next conversion agrees *at the normal cadence* — reading a wrong-gain frame restores the gain and costs another settling period, so two bad frames can never confirm each other, while a real cup lift is confirmed ~100 ms later. That is why the stale-sample timeout is 1.5 s. `CircularBufferMath::is_settled()` requires at least half the conversions its window should hold, because an empty window has zero deviation and would size a pulse from a stale weight. Host-tested in `test_hx711_read.cpp` against a simulated DOUT/SCK bus
 - **DiagnosticsController**: System health monitoring (calibration status, sustained noise, mechanical instability, signal saturation), state persistence, hysteresis, priority-based warnings. LOAD_CELL_SATURATED fires when raw ADC is pegged at a rail (0x000000/0xFFFFFF ± margin) for 10+ consecutive samples — indicates A+/A- wiring fault, and blocks weight-mode grinds in `GrindController::start_grind()` (time mode is unaffected)
-- **UIManager**: 7 screens with LVGL integration; menu page surfaces quick Tools (Scale view, Calibrate, Tune Pulses, Motor Test) followed by Settings (Bluetooth, WiFi, Display, Grind Settings) and Info sections (Diagnostics, System Info, Logs & Data, Lifetime Stats), warning icon indicator, split-button layout for top-up pulses on the completion screen, plus the idle clock face layered above every screen (see Idle Clock Face)
+- **UIManager**: LVGL screens, one per `UIState`; menu page surfaces quick Tools (Scale view, Calibrate, Tune Pulses, Motor Test) followed by Settings (Bluetooth, WiFi, Display, Grind Settings) and Info sections (Diagnostics, System Info, Logs & Data, Lifetime Stats), warning icon indicator, split-button layout for top-up pulses on the completion screen, plus the idle clock face layered above every screen (see Idle Clock Face)
 - **StateMachine**: Central state coordination (READY → GRINDING → GRIND_COMPLETE)
 
-**Update Intervals:** 20ms grind control, 25ms load cell (active), 50ms UI/hardware
+**Update Intervals:** 20 ms grind control, 20 ms load-cell poll (the HX711 converts at 10 SPS), 16 ms UI. Defined as `SYS_TASK_*_INTERVAL_MS` in `src/config/system.h`
 
 **Grind Phases:**
 - Standard phases: IDLE, INITIALIZING, SETUP, TARING, TARE_CONFIRM, PRIME, PRIME_SETTLING, PREDICTIVE, PULSE_DECISION, PULSE_EXECUTE, PULSE_SETTLING, FINAL_SETTLING, TIME_GRINDING, COMPLETED, TIMEOUT
 - `TIME_ADDITIONAL_PULSE` - Dedicated phase for post-completion top-up pulses in **both** weight and time mode. Name kept for on-flash log compatibility (`phase_id` ordinals are decoded by `phase_names[]` in `src/bluetooth/manager.cpp`). The phase is held after the pulse until the scale settles, so `final_weight` captures the full yield
 - `PURGE_CONFIRM` - Pauses after chute operation (in Purge mode) to allow user to discard grinds before continuing to main grind
-- **Timeout**: 30-second maximum from grind start (includes taring), auto-stops and requires user acknowledgment
+- **Timeout**: `GRIND_TIMEOUT_SEC` (60 s) from grind start, including taring but excluding time paused in PURGE_CONFIRM; auto-stops and requires user acknowledgment
 
 **Grinder Purge/Prime:**
 - **Always runs** before weight-mode grinding to saturate the grinder for accurate latency detection
 - **Prime mode**: Keeps coffee, continues immediately to PREDICTIVE phase
-- **Purge mode** (default): Shows confirmation popup, waits for user to discard stale grinds, then continues
-- **Configurable amount**: 0.1g-5.0g (default 1.0g), replaces old hardcoded `GRIND_PRIME_TARGET_WEIGHT_G`. Stop is coast-compensated (`GRIND_PRIME_COAST_COMPENSATION_MS`) so the configured amount is what actually lands
-- **Purge popup**: "Keep purge grinds from now on" checkbox (checked by default) switches mode from Purge → Prime in preferences
+- **Purge mode** (default): On the first grind after boot, or when the last grind is older than the Freshness setting (`freshness_hrs`), shows a confirmation popup and waits for the user to discard stale grinds; otherwise continues immediately
+- **Configurable amount**: 0.1g-5.0g (default 1.0g). Stop is coast-compensated (`GRIND_PRIME_COAST_COMPENSATION_MS`) so the configured amount is what actually lands
+- **Purge popup**: "Always keep" checkbox (checked by default) switches mode from Purge → Prime in preferences
 - **Logging disabled** during PURGE_CONFIRM phase to avoid capturing data while paused
-- **Preferences**: `chute_mode` (int: 0=Prime, 1=Purge, default=1), `chute_amount_g` (float: 0.1-5.0, default=1.0)
+- **Preferences**: `grinder_mode` (int: 0=Prime, 1=Purge, default=1), `grinder_amount_g` (float: 0.1-5.0, default=1.0)
 
 **Top-Up Pulses:** Split-button completion screen (OK + PULSE) in both weight and time mode, `TIME_ADDITIONAL_PULSE` phase, fixed 100ms duration (~0.1-0.2g). No re-tare and no purge, so a grind that landed at 17.8g can be nudged to 18.0g. Weight and arc update live while grounds land (the frozen `final_weight` in `emit_progress_update` only applies once back in `COMPLETED`); button is disabled during pulse+settle. Pulses are **not** reflected in the stored session log — the session is finalized on first entry to `COMPLETED`
 
@@ -95,17 +95,18 @@ python3 tools/grinder.py analyze
 - **Mode Selection**: Radio buttons for Weight/Time mode selection
 - **Swipe Gestures Toggle**: Enable/disable vertical swipe gestures for mode switching (default: disabled)
 - **Automation**: Start on Cup and Return on Removal toggles
-- **Purging**: Radio buttons (Prime/Purge) and Amount slider (0.1g-5.0g)
-- **Preferences**: `swipe.enabled` (boolean), `grind_mode` (0=Weight, 1=Time), `chute_mode` (0=Prime, 1=Purge), `chute_amount_g` (float)
+- **Purging**: Radio buttons (Keep = Prime, Remove = Purge), Amount slider (0.1g-5.0g) and Freshness slider
+- **Preferences**: `swipe.enabled` (boolean), `grind_mode` (0=Weight, 1=Time), `grinder_mode` (0=Prime, 1=Purge), `grinder_amount_g` (float)
 - **Behavior**: Swipe gestures only work when enabled; direct mode selection always works
 
-**Color Scheme (RGB565):**
-- `COLOR_PRIMARY`: 0xFF0000 (Red) - Primary theme color
-- `COLOR_ACCENT`: 0x00AAFF (Blue) - Highlights and accents
-- `COLOR_SUCCESS`: 0x00AA00 (Green) - Success states
-- `COLOR_WARNING`: 0xCC8800 (Orange) - Warning states
-- `COLOR_BACKGROUND`: 0x000000 (Black) - Background
-- `COLOR_TEXT_PRIMARY`: 0xFFFFFF (White) - Primary text
+**Color Scheme (`src/config/theme.h`):**
+- `THEME_COLOR_PRIMARY`: 0xFF3D00 (Red) - Primary theme color
+- `THEME_COLOR_ACCENT`: 0x00AAFF (Blue) - Highlights and accents
+- `THEME_COLOR_SUCCESS`: 0x00AA00 (Green) - Success states
+- `THEME_COLOR_WARNING`: 0xCC8800 (Orange) - Warning states
+- `THEME_COLOR_ERROR`: 0xFF0000 (Red) - Error states
+- `THEME_COLOR_BACKGROUND`: 0x000000 (Black) - Background
+- `THEME_COLOR_TEXT_PRIMARY`: 0xFFFFFF (White) - Primary text
 
 **Font Usage Hierarchy:**
 - `lv_font_montserrat_24`: Standard text and button labels
@@ -118,22 +119,16 @@ python3 tools/grinder.py analyze
 * When modifying this codebase, follow the existing architectural patterns, maintain the clean separation between layers, and ensure any timing-critical code respects the established update intervals.
 * use macos compatible commands. macos uses python3
 * after making a test build let me know the build number
-* Always read entire files. Otherwise, you don’t know what you don’t know, and will end up making mistakes, duplicating code that already exists, or misunderstanding the architecture.  
+* Before editing a file, read enough of it and its callers to know how it is structured and whether the code you need already exists.
 * Commit early and often. When working on large tasks, your task could be broken down into multiple logical milestones. After a certain milestone is completed and confirmed to be ok by the user, you should commit it. If you do not, if something goes wrong in further steps, we would need to end up throwing away all the code, which is expensive and time consuming.  
 * Your internal knowledgebase of libraries might not be up to date. When working with any external library, unless you are 100% sure that the library has a super stable interface, you will look up the latest syntax and usage via either Perplexity (first preference) or web search (less preferred, only use if Perplexity is not available)  
-* Do not say things like: “x library isn’t working so I will skip it”. Generally, it isn’t working because you are using the incorrect syntax or patterns. This applies doubly when the user has explicitly asked you to use a specific library, if the user wanted to use another library they wouldn’t have asked you to use a specific one in the first place.  
-* Always run linting after making major changes. Otherwise, you won’t know if you’ve corrupted a file or made syntax errors, or are using the wrong methods, or using methods in the wrong way.   
-* Please organise code into separate files wherever appropriate, and follow general coding best practices about variable naming, modularity, function complexity, file sizes, commenting, etc.  
-* Code is read more often than it is written, make sure your code is always optimised for readability  
-* Unless explicitly asked otherwise, the user never wants you to do a “dummy” implementation of any given task. Never do an implementation where you tell the user: “This is how it *would* look like”. Just implement the thing.  
-* Whenever you are starting a new task, it is of utmost importance that you have clarity about the task. You should ask the user follow up questions if you do not, rather than making incorrect assumptions.  
+* Deliver working implementations, not stubs. When a requested library or approach fails, read the error and the current docs and find the root cause before proposing a replacement.
+* After changing firmware, run `python3 tools/grinder.py test` and `python3 tools/grinder.py build`. After changing `tools/web-server`, run `pnpm lint`, `pnpm typecheck` and `pnpm test` there.
+* Ask when the request leaves open a decision that would change the result and the code doesn't settle it. If a task is too large to verify as one change, propose how to split it.
 * Do not carry out large refactors unless explicitly instructed to do so.  
-* When starting on a new task, you should first understand the current architecture, identify the files you will need to modify, and come up with a Plan. In the Plan, you will think through architectural aspects related to the changes you will be making, consider edge cases, and identify the best approach for the given task. Get your Plan approved by the user before writing a single line of code.   
-* If you are running into repeated issues with a given task, figure out the root cause instead of throwing random things at the wall and seeing what sticks, or throwing in the towel by saying “I’ll just use another library / do a dummy implementation”.   
+* Get a plan approved before changing anything that is hard to undo once it reaches a grinder or a user's data: the on-flash log structs, NVS keys, the BLE protocol, the partition table, the cloud database schema, or a large refactor. Other changes can go ahead without a plan.
 * You are an incredibly talented and experienced polyglot with decades of experience in diverse areas such as software architecture, system design, development, UI & UX, copywriting, and more.  
-* When doing UI & UX work, make sure your designs are both aesthetically pleasing, easy to use, and follow UI / UX best practices. You pay attention to interaction patterns, micro-interactions, and are proactive about creating smooth, engaging user interfaces that delight users.   
-* When you receive a task that is very large in scope or too vague, you will first try to break it down into smaller subtasks. If that feels difficult or still leaves you with too many open questions, push back to the user and ask them to consider breaking down the task for you, or guide them through that process. This is important because the larger the task, the more likely it is that things go wrong, wasting time and energy for everyone involved.
-- Touch polling now uses the IDF I2C master driver with ACK checking disabled so idle NACKs don't spam logs. Toggle `DEBUG_SUPPRESS_TOUCH_I2C_ERRORS` to 0 if you need the raw driver output for troubleshooting.
+- Touch polling uses the IDF I2C master driver with ACK checking disabled so idle NACKs don't spam logs. Toggle `DEBUG_SUPPRESS_TOUCH_I2C_ERRORS` to 0 if you need the raw driver output for troubleshooting.
 - Use the src/config/constants.h aggregation file to include constants / settings - dont refer to config files directly.
 - When new features have been added and tested always update the docs as well
 - when making a commit, only focus on the end result not the process we went through to get to the end result
