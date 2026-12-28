@@ -8,6 +8,7 @@
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
+#include <utility>
 
 namespace {
 unsigned long now_us = 1000;
@@ -18,13 +19,15 @@ bool stuck_low = false;
 bool interrupts_enabled = true;
 int clock_level = LOW;
 
-void frame(uint32_t data, bool broken = false) {
+void frame(uint32_t data, bool broken = false, unsigned long interval_ms = 100) {
     wire_data = data;
     pulses = 0;
     ready = true;
     stuck_low = broken;
-    now_us += 100000;
+    now_us += interval_ms * 1000;
 }
+
+void test_relay_interference();
 } // namespace
 
 unsigned long millis() { return now_us / 1000; }
@@ -141,7 +144,97 @@ int main() {
     // Real cup removal still reaches the controller's negative-weight cutoff.
     for (int i = 0; i < 10; ++i) {
         frame((tare_raw - 675751) ^ 0x800000);
-        assert(sensor.sample_and_feed_filter());
+        const bool fed = sensor.sample_and_feed_filter();
+        assert(fed == (i > 0)); // the step itself waits one conversion to be confirmed
     }
     assert(sensor.get_weight_low_latency() < -99.0f);
+
+    test_relay_interference();
 }
+
+namespace {
+// Replays of grinds the relay corrupted, using the zero point and calibration they ran with.
+// Values are signed ADC codes, as the HX711 puts them on the wire.
+constexpr float kCalibration = 6757.51f;
+constexpr int32_t kTareCode = 1343055; // cup and holder, ~198.75 g above ADC zero
+constexpr unsigned long kResettleMs = 440;
+
+int32_t code_at(float grams) { return kTareCode + static_cast<int32_t>(grams * kCalibration); }
+
+bool feed(WeightSensor& sensor, int32_t code, unsigned long interval_ms = 100) {
+    frame(static_cast<uint32_t>(code) & 0xFFFFFF, false, interval_ms);
+    return sensor.sample_and_feed_filter();
+}
+
+void settle_at(WeightSensor& sensor, float grams) {
+    for (int i = 0; i < 10; ++i) feed(sensor, code_at(grams));
+    assert(std::fabs(sensor.get_weight_low_latency() - grams) < 0.01f);
+    assert(sensor.is_settled(200) && sensor.is_settled(500));
+}
+
+void prepare(WeightSensor& sensor, float calibration = kCalibration) {
+    sensor.init(nullptr);
+    sensor.set_calibration_factor(calibration);
+    sensor.set_zero_offset(kTareCode + 0x800000);
+}
+
+// Feeds corrupted frames, then the true weight, and checks nothing false was published.
+void expect_ridden_out(std::initializer_list<std::pair<int32_t, unsigned long>> bad_frames) {
+    WeightSensor sensor;
+    prepare(sensor);
+    settle_at(sensor, 17.64f);
+
+    for (const auto& bad : bad_frames) {
+        assert(!feed(sensor, bad.first, bad.second));
+        assert(std::fabs(sensor.get_weight_low_latency() - 17.64f) < 0.01f);
+    }
+    now_us += (kResettleMs - 20) * 1000; // just before the chip speaks again
+    assert(sensor.ms_since_last_sample() < GRIND_SCALE_STALE_SAMPLE_TIMEOUT_MS);
+    assert(!sensor.is_settled(200) && !sensor.is_settled(500));
+
+    // The pulse's grounds landed meanwhile. One fresh sample is not yet a settled scale.
+    assert(feed(sensor, code_at(17.94f), 20));
+    assert(std::fabs(sensor.get_weight_low_latency() - 17.94f) < 0.01f);
+    assert(!sensor.is_settled(200) && !sensor.is_settled(500));
+    settle_at(sensor, 17.94f);
+}
+
+void test_relay_interference() {
+    const int32_t half_gain = code_at(17.94f) / 2;     // 27 pulses: channel A, gain 64
+    const int32_t double_code = code_at(17.94f) * 2;   // a stray pulse shifted the frame
+    const int32_t channel_b = 17000;                   // 26 pulses: unconnected channel
+    const int32_t all_ones = -1;                       // clocked while still converting
+
+    // The half-gain replay has to reproduce the -90 g seen on the device.
+    assert(std::fabs((half_gain - kTareCode) / kCalibration + 90.4f) < 0.2f);
+
+    expect_ridden_out({{half_gain, kResettleMs}});
+    expect_ridden_out({{double_code, 100}, {channel_b, kResettleMs}});
+    // Within 20 g of each other: only the settling gap stops them confirming one another.
+    expect_ridden_out({{all_ones, 100}, {channel_b, kResettleMs}});
+
+    // A cup lifted mid-grind still reaches the negative-weight failsafe, one sample later.
+    for (float calibration : {kCalibration, -kCalibration}) {
+        WeightSensor sensor;
+        prepare(sensor, calibration);
+        for (int i = 0; i < 10; ++i) feed(sensor, code_at(17.64f));
+        const int32_t lifted = kTareCode - static_cast<int32_t>(180 * kCalibration);
+        assert(!feed(sensor, lifted));
+        assert(feed(sensor, lifted));
+        assert(std::fabs(sensor.get_instant_weight()) > 179.0f);
+    }
+
+    // A cup lifted while the chip was re-settling is confirmed by the conversion after it.
+    WeightSensor sensor;
+    prepare(sensor);
+    settle_at(sensor, 17.64f);
+    assert(!feed(sensor, half_gain, kResettleMs));
+    assert(!feed(sensor, kTareCode - 1200000, kResettleMs));
+    assert(feed(sensor, kTareCode - 1200000));
+
+    // A silent ADC never counts as settled, however long it stays quiet.
+    settle_at(sensor, 0.0f - 1200000 / kCalibration);
+    now_us += 60000000;
+    assert(!sensor.is_settled(200) && !sensor.is_settled(500));
+}
+} // namespace

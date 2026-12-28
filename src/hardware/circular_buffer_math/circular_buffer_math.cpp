@@ -257,33 +257,40 @@ bool CircularBufferMath::get_window_delta(uint32_t window_ms, int32_t* delta_out
     return true;
 }
 
+int CircularBufferMath::min_samples_to_settle(uint32_t window_ms) {
+    const int expected_samples = (window_ms * HW_LOADCELL_SAMPLE_RATE_SPS) / 1000;
+    return std::max(2, (expected_samples + 1) / 2);
+}
+
 bool CircularBufferMath::is_settled(uint32_t window_ms, int32_t threshold_raw_units) const {
-    float std_dev = get_standard_deviation_raw(window_ms);
-    bool settled = std_dev <= threshold_raw_units;
+    int32_t window_samples[WINDOW_SAMPLE_CAPACITY];
+    const int window_count = get_samples_in_window(window_ms, window_samples,
+                                                   calculate_max_samples_for_window(window_ms));
+
+    // An empty or single-sample window has zero deviation, which would read as perfectly
+    // settled while the HX711 is silent and let a pulse be sized from a stale weight.
+    const bool enough_samples = window_count >= min_samples_to_settle(window_ms);
+    const float std_dev = calculate_standard_deviation(window_samples, window_count);
+    const bool settled = enough_samples && std_dev <= threshold_raw_units;
     
     // Debug output every 1s during settling checks
     static uint32_t last_debug_time = 0;
     if (millis() - last_debug_time > 1000) {
-        // Get raw samples for display
-        int max_samples = calculate_max_samples_for_window(window_ms);
-        if (max_samples > 0) {
-            int32_t samples[WINDOW_SAMPLE_CAPACITY];
-            int actual_samples = get_samples_in_window(window_ms, samples, max_samples);
-
+        if (window_count > 0) {
             // Format raw samples on one line (limit to first 10 samples to avoid spam)
             char sample_str[256] = {0};
             int offset = 0;
-            int samples_to_show = std::min(actual_samples, 10);
+            int samples_to_show = std::min(window_count, 10);
             for (int i = 0; i < samples_to_show; i++) {
                 offset += snprintf(sample_str + offset, sizeof(sample_str) - offset, 
-                                 "%ld%s", (long)samples[i], (i < samples_to_show - 1) ? "," : "");
+                                 "%ld%s", (long)window_samples[i], (i < samples_to_show - 1) ? "," : "");
             }
-            if (actual_samples > 10) {
+            if (window_count > 10) {
                 offset += snprintf(sample_str + offset, sizeof(sample_str) - offset, "...");
             }
             
             LOG_LOADCELL_DEBUG("[SETTLING] Window:%lums Samples:%d Raw:[%s] StdDev:%.2f Threshold:%ld Settled:%s\n",
-                             window_ms, actual_samples, sample_str, std_dev, (long)threshold_raw_units, 
+                             window_ms, window_count, sample_str, std_dev, (long)threshold_raw_units,
                              settled ? "YES" : "NO");
         }
         last_debug_time = millis();

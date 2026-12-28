@@ -8,6 +8,7 @@
 - [PlatformIO Project Initialization Issues](#platformio-project-initialization-issues)
 - [Grind Timeout Screen](#grind-timeout-screen)
 - [Unreliable Pulse Corrections](#unreliable-pulse-corrections)
+- [False Negative Weight (`Err: neg wt`)](#false-negative-weight-err-neg-wt)
 - [Unexplained Reboots](#unexplained-reboots)
 - [Getting Diagnostic Reports](#getting-diagnostic-reports)
 
@@ -233,6 +234,28 @@ Motor response latency mismatch between firmware settings and actual hardware ch
 
 ---
 
+## False Negative Weight (`Err: neg wt`)
+
+### Symptom
+
+A grind stops with `Err: neg wt` and a large negative weight (−90 g to −200 g), usually as the motor stops or during a correction pulse. The cup was never touched.
+
+### Cause
+
+Electrical interference from the motor relay adds pulses to the HX711's clock line. The chip counts those pulses to choose its gain, so it goes silent for about 400 ms and then sends one sample at the wrong gain.
+
+In the grind log this is a weight frozen at one exact value for 400–480 ms, starting within about 60 ms of the motor switching, followed by a single large jump.
+
+### Resolution
+
+- Update the firmware. Versions after 1.7.5 ignore the wrong sample and carry on with the grind.
+- Route the HX711 cable away from the relay and motor wiring, and keep it short.
+- At the HX711 end, fit a 10 kΩ resistor from SCK to GND and a 100 nF capacitor across VCC and GND.
+
+If the grind now stops with `Err: no scale` instead, the interference is lasting longer than the firmware can wait out (1.5 s) and the wiring needs attention.
+
+---
+
 ## Unexplained Reboots
 
 **Applies to:** The screen blanks and the grinder restarts on its own, with or without a noise from the grinder.
@@ -270,7 +293,7 @@ The `Previous boot died in` line narrows it further, because the two largest cur
 **If the kind is `BROWNOUT` or `POWER_ON`:**
 - Check what the ESP32 is powered from. Tapping the grinder's own supply works only if that rail can carry WiFi TX bursts (~350 mA peaks) on top of the relay coil.
 - Add bulk capacitance across the 5 V input, or move the board to its own supply.
-- A large negative weight excursion in a grind log (a dive to −90 g or so, tripping the negative-weight failsafe) is the same fault seen through the HX711: its output is ratiometric, so a sagging excitation reads as a huge negative weight. Those aborted grinds and the reboots usually share one cause.
+- A grind that dies with `Err: neg wt` at −90 g or lower is usually a different fault: see [False Negative Weight](#false-negative-weight-err-neg-wt).
 
 **If the kind is `PANIC` or a watchdog:** it is a firmware fault. Include the whole `[BOOT HISTORY]` block in a GitHub issue — the state, phase and heap figures are what make it reproducible.
 

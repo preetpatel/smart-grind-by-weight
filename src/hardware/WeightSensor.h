@@ -4,6 +4,7 @@
 #include "load_cell_driver.h"
 #include "load_cell_noise_monitor.h"
 #include "hx711_driver.h"
+#include "step_change_gate.h"
 #include "../config/constants.h"
 #include <Preferences.h>
 #include <freertos/FreeRTOS.h>
@@ -66,6 +67,9 @@ private:
     // CircularBufferMath for advanced filtering and analysis
     CircularBufferMath raw_filter;
 
+    // Withholds wrong-gain HX711 frames from the filter (Core 0 only)
+    StepChangeGate step_gate_;
+
     // Rolling noise statistics for the display path (Menu -> Diagnostics -> Noise Floor)
     LoadCellNoiseMonitor noise_monitor;
 
@@ -89,7 +93,7 @@ private:
     std::atomic<bool> signal_saturated_;
 
     // millis() of the last conversion the filter accepted (written on Core 0, read on
-    // Core 1 by the grind controller). Rejected frames do not advance it, so a stalled
+    // Core 1 by the grind controller). Rejected and unconfirmed frames do not advance it, so a stalled
     // HX711 shows up as a growing sample age rather than a frozen weight.
     std::atomic<uint32_t> last_sample_ms_;
     

@@ -40,6 +40,12 @@
 #define HW_LOADCELL_SAMPLE_RATE_SPS 10                                         // Current sample rate setting
 #define HW_LOADCELL_SAMPLE_INTERVAL_MS (1000 / HW_LOADCELL_SAMPLE_RATE_SPS)   // Calculated sample interval
 
+// Step-change confirmation (see step_change_gate.h): relay interference can make the HX711
+// deliver a frame at the wrong gain, so a jump this large waits for the next conversion to agree.
+// Coffee moves a fraction of a gram per sample; only placing or lifting a cup steps further.
+#define HW_LOADCELL_STEP_CONFIRM_THRESHOLD_G 20.0f                             // Larger jumps between samples need confirming
+#define HW_LOADCELL_MAX_CONVERSION_GAP_MS (HW_LOADCELL_SAMPLE_INTERVAL_MS * 5 / 2) // Longer than this between samples means the HX711 re-settled (4 intervals)
+
 // Calibration validation
 #define HW_LOADCELL_CAL_MIN_ADC_VALUE 1000                                    // Minimum ADC value to confirm weight placed on scale
 

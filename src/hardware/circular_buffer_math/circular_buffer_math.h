@@ -77,6 +77,7 @@ private:
     float calculate_standard_deviation(const int32_t* samples, int count) const;
     int32_t get_latest_sample() const;
     int calculate_max_samples_for_window(uint32_t window_ms) const;
+    static int min_samples_to_settle(uint32_t window_ms);
 
     // Single pass over the ring buffer, no scratch array - see get_min_raw()/get_max_raw()
     bool get_window_min_max(uint32_t window_ms, int32_t* min_out, int32_t* max_out) const;
@@ -102,7 +103,8 @@ public:
     uint16_t get_sample_count() const { return samples_count; }
     uint32_t get_buffer_time_span_ms() const;
     
-    // Settling analysis - window_ms based with raw value threshold
+    // Settling analysis - window_ms based with raw value threshold. Never true while the ADC is
+    // silent: the window must hold at least half the conversions it should.
     bool is_settled(uint32_t window_ms, int32_t threshold_raw_units) const;
     float get_settling_confidence(uint32_t window_ms) const;
     

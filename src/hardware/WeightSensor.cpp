@@ -107,6 +107,7 @@ void WeightSensor::init(Preferences* preferences) {
     saturated_sample_count_ = 0;
     signal_saturated_ = false;
     last_sample_ms_ = 0;
+    step_gate_.reset();
 
     calibration_flag_cached_ = false;
     calibration_flag_value_ = false;
@@ -788,6 +789,13 @@ bool WeightSensor::sample_and_feed_filter() {
             } else {
                 saturated_sample_count_ = 0;
                 signal_saturated_.store(false);
+            }
+
+            // A jump no grind can produce waits for the next conversion to confirm it
+            if (!step_gate_.accept(raw_adc, timestamp,
+                                   weight_to_raw_threshold(HW_LOADCELL_STEP_CONFIRM_THRESHOLD_G),
+                                   HW_LOADCELL_MAX_CONVERSION_GAP_MS)) {
+                return false;
             }
 
             // Thread-safe sample feeding (CircularBufferMath is single-producer safe)
