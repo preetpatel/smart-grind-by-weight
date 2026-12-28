@@ -176,7 +176,7 @@ void WeightGrindStrategy::run_pulse_decision_phase(GrindController& controller,
     if (!controller.grinder->start_pulse_rmt(
             static_cast<uint32_t>(controller.current_pulse_duration_ms))) {
         // The motor never ran, so waiting for the pulse to finish would stall until timeout.
-        controller.set_error_message("Err: pulse");
+        controller.last_fault_ = GrindFault::PULSE_FAILED;
         controller.switch_phase(GrindPhase::TIMEOUT, loop_data);
         return;
     }

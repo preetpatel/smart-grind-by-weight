@@ -1,5 +1,6 @@
 #pragma once
 #include <lvgl.h>
+#include "../../controllers/grind_fault.h"
 
 class UIManager;
 enum class UIState;
@@ -38,6 +39,9 @@ private:
     void enter_grind_timeout_state();
     void enter_menu_state();
 
+    void show_grind_result();
+    void update_purge_prompt();
+
     void start_grind_complete_timer();
     void start_grind_timeout_timer();
     void cancel_timers();
@@ -57,7 +61,8 @@ private:
     bool chart_updates_enabled_ = false;
     float final_grind_weight_ = 0.0f;
     int final_grind_progress_ = 0;
-    float error_grind_weight_ = 0.0f;
-    int error_grind_progress_ = 0;
-    char error_message_[32] = {0};
+    // Most coffee seen in the cup since the main grind began. Grounds only ever
+    // accumulate, so this survives the reading collapsing when the cup is lifted.
+    float peak_weight_g_ = 0.0f;
+    GrindFault fault_ = GrindFault::NONE;
 };

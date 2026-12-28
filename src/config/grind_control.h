@@ -31,6 +31,7 @@ enum class GrinderPurgeMode {
 // Main accuracy and timeout settings
 #define GRIND_ACCURACY_TOLERANCE_G 0.03f                                  // Final target accuracy tolerance
 #define GRIND_TIMEOUT_SEC 60                                              // Maximum time for grind operation
+#define GRIND_NEGATIVE_WEIGHT_LIMIT_G -1.0f                               // Abort mid-grind below this; the purge prompt also waits for the cup to be back above it
 #define GRIND_SCALE_STALE_SAMPLE_TIMEOUT_MS 1500                          // Abort if the load cell stops delivering samples this long mid-grind (relay interference costs up to ~1s: two 400ms HX711 settling periods around a wrong-gain frame)
 #define GRIND_MAX_PULSE_ATTEMPTS 10                                       // Maximum pulse corrections before stopping
 

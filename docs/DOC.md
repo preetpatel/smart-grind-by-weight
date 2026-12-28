@@ -344,7 +344,7 @@ Access **Menu → Grind Settings** to configure:
   - **Prime mode**: Keeps the coffee used to saturate the grinder, continues immediately
   - **Purge mode** (default): Prompts you to discard stale grinds before continuing
   - **Amount slider**: Configure purge/prime amount (0.1g-5.0g, default 1.0g). The stop point is coast-compensated (grounds keep arriving ~300ms after motor-off), so the configured amount is approximately what actually lands.
-  - **"Keep purge grinds from now on" checkbox**: Appears during purge confirmation (checked by default) - switches to Prime mode when left checked; uncheck it to stay in Purge mode
+  - The purge prompt never changes this setting. To stop being asked, select Prime mode here
 
   *Explanation:* The time between motor start and grinds hitting the cup (grind latency) is used to predict the coast time (how long grinds will keep coming after the motor is disengaged). Purging clears stale coffee and saturates the grinder with fresh grounds, ensuring accurate latency detection. If you prefer to keep all coffee without manual intervention, select Prime mode.
 
@@ -362,6 +362,8 @@ These steps describe the default grind-by-weight workflow:
 Need the stock timed run? Enable swipe gestures in **Menu → Grind Settings**, then swipe up or down on the ready screen before you start; the GRIND button background turns blue to confirm time mode is active (red = weight). Alternatively, use the direct **Time Mode** toggle in the menu.
 
 > **Top-up pulse button:** On the GRIND COMPLETE screen a "+" button appears next to OK in both weight and time mode. Each tap fires a fixed 100ms motor pulse (roughly 0.1–0.2 g) with no re-tare and no purge, so an 17.8 g shot can be nudged to 18.0 g. The weight on screen counts up live as the grounds land, and the button greys out until that pulse has settled — tap it again to add more.
+>
+> The finished weight stays on screen when you lift the cup. In weight mode the line above it says how the grind landed: *On target*, *0.2 g short* or *0.2 g over*.
 
 ### Quick Scale View
 Need a simple live readout? Open **Menu → Scale** to jump into a full-screen weight display. Entering the page automatically tares the scale (using the same blocking overlay as the main workflow), and a large `TARE` button at the bottom lets you re-zero manually whenever you need.
@@ -456,10 +458,15 @@ During Grinding:
 |-- Tap anywhere: Arc ↔ Nerdy display modes
 |-- STOP button
 \-- Purge Confirmation (appears in Purge mode after grinder saturation)
-    |-- "Grinder Purged" title
-    |-- Instruction message
-    |-- "Keep purge grinds from now on" checkbox
-    \-- CONTINUE button
+    |-- "Empty the cup?" title
+    |-- Weight of old grounds, and hours since the last grind
+    |-- Stop button
+    \-- Continue button (disabled while the cup is off the scale)
+
+If a Grind Stops Early:
+|-- What happened, in words
+|-- Weight that had landed, and what to do next
+\-- Close button
 ```
 
 ---
@@ -578,7 +585,7 @@ The system uses a **zero-shot learning algorithm** requiring no prior knowledge 
    - Saturates the grinder before main grind for accurate latency detection
    - Configurable amount: 0.1g-5.0g (default 1.0g)
    - **Prime mode**: Keeps coffee, continues immediately after settling
-   - **Purge mode**: Shows confirmation popup, waits for user to discard stale grinds
+   - **Purge mode**: Asks whether to empty the cup, and continues only once the cup is back on the scale
    - Logging and chart updates disabled during purge confirmation
 
 3. **Predictive Phase**

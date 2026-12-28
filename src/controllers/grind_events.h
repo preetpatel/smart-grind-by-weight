@@ -1,5 +1,6 @@
 #pragma once
 #include "grind_controller.h"
+#include "grind_fault.h"
 
 // Event types that GrindController can emit to UIManager
 enum class UIGrindEvent {
@@ -27,9 +28,7 @@ struct GrindEventData {
     
     // Additional data for specific events
     float final_weight;           // For COMPLETED event
-    const char* error_message;    // For TIMEOUT/ERROR event
-    float error_weight;           // For TIMEOUT/ERROR event
-    int error_progress;           // For TIMEOUT/ERROR event
+    GrindFault fault;             // For TIMEOUT event
     bool background_active;       // For BACKGROUND_CHANGE event
     
     // Pulse-specific data

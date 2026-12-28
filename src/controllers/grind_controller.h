@@ -3,6 +3,7 @@
 #include "../hardware/WeightSensor.h"
 #include "../hardware/grinder.h"
 #include "../logging/grind_logging.h"
+#include "grind_fault.h"
 #include "grind_mode.h"
 #include "grind_session.h"
 #include "grind_strategy.h"
@@ -159,7 +160,7 @@ private:
     
     // Flag to prevent repeated flash operations for terminal phases (COMPLETED/TIMEOUT)
     bool session_end_flash_queued = false;
-    char last_error_message[32];
+    GrindFault last_fault_ = GrindFault::NONE;
 
     GrindSessionDescriptor session_descriptor;
     GrindStrategyContext strategy_context;
@@ -307,6 +308,4 @@ private:
     GrindPhase get_phase() const { return phase; }
     GrindPhase get_timeout_phase() const { return timeout_phase; }
     const char* get_phase_name(GrindPhase p = static_cast<GrindPhase>(-1)) const;
-
-    void set_error_message(const char* message);
 };

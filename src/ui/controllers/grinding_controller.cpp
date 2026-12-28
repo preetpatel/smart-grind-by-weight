@@ -1,9 +1,6 @@
 #include "grinding_controller.h"
 
 #include <Arduino.h>
-#include <cstdio>
-#include <cstring>
-
 #include "../../config/constants.h"
 #include "../../controllers/grind_events.h"
 #include "../../controllers/grind_mode.h"
@@ -162,23 +159,14 @@ void GrindingUIController::update(UIState current_state) {
             if (ui_manager_->grind_controller && ui_manager_->grind_controller->is_additional_pulse_active()) {
                 break;
             }
-            WeightSensor* weight_sensor = ui_manager_->hardware_manager->get_weight_sensor();
-            if (weight_sensor) {
-                float current_weight = weight_sensor->get_display_weight();
-                ui_manager_->grinding_screen.update_current_weight(current_weight);
-            }
+            // The result, not the live scale: lifting the cup must not replace it.
+            ui_manager_->grinding_screen.update_current_weight(final_grind_weight_);
             ui_manager_->grinding_screen.update_progress(final_grind_progress_);
             break;
         }
-        case UIState::GRIND_TIMEOUT: {
-            ui_manager_->grinding_screen.update_current_weight(error_grind_weight_);
-            ui_manager_->grinding_screen.update_progress(error_grind_progress_);
-            char error_display[64];
-            const char* message = error_message_[0] ? error_message_ : "Error";
-            std::snprintf(error_display, sizeof(error_display), "%s", message);
-            ui_manager_->grinding_screen.update_target_weight_text(error_display);
+        case UIState::PURGE_CONFIRM:
+            update_purge_prompt();
             break;
-        }
         default:
             break;
     }
@@ -212,9 +200,7 @@ void GrindingUIController::handle_grind_button() {
         }
 
         LOG_BLE("[%lums GRIND_START] About to call start_grind()\n", millis());
-        error_message_[0] = '\0';
-        error_grind_weight_ = 0.0f;
-        error_grind_progress_ = 0;
+        fault_ = GrindFault::NONE;
 
         if (ui_manager_->profile_controller && ui_manager_->grind_controller) {
             float target_weight = ui_manager_->profile_controller->get_current_weight();
@@ -250,6 +236,7 @@ void GrindingUIController::handle_pulse_button() {
     if (ui_manager_->grind_controller->can_pulse()) {
         LOG_BLE("[UIManager] Pulse button clicked - requesting additional pulse\n");
         ui_manager_->grind_controller->start_additional_pulse();
+        ui_manager_->grinding_screen.update_profile_name("Topping up");
         reset_grind_complete_timer();
     } else {
         LOG_BLE("[UIManager] Pulse button clicked but pulsing not allowed\n");
@@ -262,8 +249,7 @@ void GrindingUIController::handle_layout_toggle() {
     }
 
     if (ui_manager_->state_machine->is_state(UIState::GRINDING) ||
-        ui_manager_->state_machine->is_state(UIState::GRIND_COMPLETE) ||
-        ui_manager_->state_machine->is_state(UIState::GRIND_TIMEOUT)) {
+        ui_manager_->state_machine->is_state(UIState::GRIND_COMPLETE)) {
         GrindScreenLayout current_layout = ui_manager_->grinding_screen.get_layout();
         if (current_layout == GrindScreenLayout::MINIMAL_ARC) {
             ui_manager_->grinding_screen.set_layout(GrindScreenLayout::NERDY_CHART);
@@ -278,16 +264,10 @@ void GrindingUIController::handle_purge_confirm_continue() {
         return;
     }
 
-    // Check if "Keep purge grinds from now on" checkbox is checked
-    if (ui_manager_->purge_confirm_screen.is_checkbox_checked()) {
-        LOG_BLE("[%lums PURGE] User chose to keep grinds - switching to Prime mode\n", millis());
-
-        // Switch grinder purge mode from Purge to Prime in preferences
-        auto* hardware = ui_manager_->get_hardware_manager();
-        Preferences* prefs = hardware ? hardware->get_preferences() : nullptr;
-        if (prefs) {
-            prefs->putInt(GrindController::PREF_KEY_GRINDER_MODE, static_cast<int>(GrinderPurgeMode::PRIME));
-        }
+    // Without the cup the negative-weight failsafe would end the grind as soon
+    // as the motor settles, with grounds already on the drip tray.
+    if (!ui_manager_->purge_confirm_screen.is_cup_present()) {
+        return;
     }
 
     // Hide the purge confirmation screen and continue grinding
@@ -354,11 +334,16 @@ void GrindingUIController::update_button_layout() {
             lv_obj_clear_flag(pulse_button_, LV_OBJ_FLAG_HIDDEN);
 
             if (in_purge_confirm) {
-                // Purge confirm: pulse button acts as CONTINUE (always enabled)
+                // Purge confirm: pulse button acts as CONTINUE once the cup is back
                 lv_img_set_src(pulse_icon_, LV_SYMBOL_OK);
                 lv_obj_set_style_bg_color(pulse_button_, lv_color_hex(THEME_COLOR_SUCCESS), 0);
-                lv_obj_clear_state(pulse_button_, LV_STATE_DISABLED);
-                lv_obj_set_style_bg_opa(pulse_button_, LV_OPA_COVER, 0);
+                if (ui_manager_->purge_confirm_screen.is_cup_present()) {
+                    lv_obj_clear_state(pulse_button_, LV_STATE_DISABLED);
+                    lv_obj_set_style_bg_opa(pulse_button_, LV_OPA_COVER, 0);
+                } else {
+                    lv_obj_add_state(pulse_button_, LV_STATE_DISABLED);
+                    lv_obj_set_style_bg_opa(pulse_button_, LV_OPA_50, LV_STATE_DISABLED);
+                }
             } else if (ui_manager_->grind_controller && ui_manager_->grind_controller->can_pulse()) {
                 // Top-up pulse armed
                 lv_img_set_src(pulse_icon_, LV_SYMBOL_PLUS);
@@ -469,6 +454,13 @@ void GrindingUIController::handle_grind_event(const GrindEventData& event_data) 
             if (event_data.show_taring_text) {
                 ui_manager_->grinding_screen.update_tare_display();
             } else {
+                // update() owns the readout once the grind is over.
+                if (event_data.phase == GrindPhase::COMPLETED || event_data.phase == GrindPhase::TIMEOUT) {
+                    break;
+                }
+                if (event_data.current_weight > peak_weight_g_) {
+                    peak_weight_g_ = event_data.current_weight;
+                }
                 ui_manager_->current_mode = event_data.mode;
                 ui_manager_->grinding_screen.set_mode(ui_manager_->current_mode);
                 ui_manager_->grinding_screen.update_current_weight(event_data.current_weight);
@@ -488,8 +480,12 @@ void GrindingUIController::handle_grind_event(const GrindEventData& event_data) 
         case UIGrindEvent::COMPLETED: {
             ui_manager_->current_mode = event_data.mode;
             ui_manager_->grinding_screen.set_mode(ui_manager_->current_mode);
-            final_grind_weight_ = event_data.final_weight;
-            final_grind_progress_ = event_data.progress_percent;
+            // A top-up tapped with the cup off the scale settles far below zero;
+            // keep the result already on screen rather than recording that.
+            if (event_data.final_weight > GRIND_NEGATIVE_WEIGHT_LIMIT_G) {
+                final_grind_weight_ = event_data.final_weight;
+                final_grind_progress_ = event_data.progress_percent;
+            }
             LOG_BLE("GRIND COMPLETE - Final settled weight captured: %.2fg (Progress: %d%%)\n",
                     final_grind_weight_, final_grind_progress_);
             chart_updates_enabled_ = false;
@@ -509,13 +505,9 @@ void GrindingUIController::handle_grind_event(const GrindEventData& event_data) 
         case UIGrindEvent::TIMEOUT: {
             ui_manager_->current_mode = event_data.mode;
             ui_manager_->grinding_screen.set_mode(ui_manager_->current_mode);
-            error_grind_weight_ = event_data.error_weight;
-            error_grind_progress_ = event_data.error_progress;
-            const char* message = event_data.error_message ? event_data.error_message : "Error";
-            std::strncpy(error_message_, message, sizeof(error_message_) - 1);
-            error_message_[sizeof(error_message_) - 1] = '\0';
-            LOG_BLE("GRIND ERROR - %s, Weight: %.2fg (Progress: %d%%)\n",
-                    error_message_, error_grind_weight_, error_grind_progress_);
+            fault_ = event_data.fault;
+            LOG_BLE("GRIND ERROR - %s, landed: %.2fg\n",
+                    grind_fault_name(fault_), peak_weight_g_);
             chart_updates_enabled_ = false;
             ui_manager_->switch_to_state(UIState::GRIND_TIMEOUT);
             start_grind_timeout_timer();
@@ -632,6 +624,9 @@ void GrindingUIController::enter_grinding_state() {
     ui_manager_->grinding_screen.update_profile_name(ui_manager_->profile_controller->get_current_name());
     ui_manager_->grinding_screen.set_mode(ui_manager_->current_mode);
     chart_updates_enabled_ = true;
+    // Also runs on the way out of the purge prompt, where the cup may have
+    // been emptied and the count starts over.
+    peak_weight_g_ = 0.0f;
     update_grinding_targets();
     if (weight_sensor) {
         ui_manager_->grinding_screen.update_current_weight(weight_sensor->get_display_weight());
@@ -646,24 +641,47 @@ void GrindingUIController::enter_grind_complete_state() {
     if (grind_button_) {
         lv_obj_clear_flag(grind_button_, LV_OBJ_FLAG_HIDDEN);
     }
-    ui_manager_->grinding_screen.update_profile_name(ui_manager_->profile_controller->get_current_name());
     ui_manager_->grinding_screen.set_mode(ui_manager_->current_mode);
+    show_grind_result();
     ui_manager_->grinding_screen.update_current_weight(final_grind_weight_);
     ui_manager_->grinding_screen.update_progress(final_grind_progress_);
+}
+
+void GrindingUIController::show_grind_result() {
+    if (ui_manager_->current_mode == GrindMode::TIME || !ui_manager_->grind_controller) {
+        // A timed grind has no target weight to judge against.
+        ui_manager_->grinding_screen.update_profile_name(ui_manager_->profile_controller->get_current_name());
+        return;
+    }
+
+    char result[24];
+    format_grind_result(result, sizeof(result), final_grind_weight_,
+                        ui_manager_->grind_controller->get_session_descriptor().target_weight);
+    ui_manager_->grinding_screen.update_profile_name(result);
+}
+
+void GrindingUIController::update_purge_prompt() {
+    WeightSensor* weight_sensor = ui_manager_->hardware_manager->get_weight_sensor();
+    if (!weight_sensor) {
+        return;
+    }
+
+    auto& prompt = ui_manager_->purge_confirm_screen;
+    const bool was_present = prompt.is_cup_present();
+    prompt.set_cup_present(weight_sensor->get_display_weight() > GRIND_NEGATIVE_WEIGHT_LIMIT_G);
+    if (prompt.is_cup_present() != was_present) {
+        update_button_layout();
+    }
 }
 
 void GrindingUIController::enter_grind_timeout_state() {
     if (grind_button_) {
         lv_obj_clear_flag(grind_button_, LV_OBJ_FLAG_HIDDEN);
     }
-    ui_manager_->grinding_screen.set_mode(ui_manager_->current_mode);
-    ui_manager_->grinding_screen.update_profile_name("ERROR");
-    char error_display[64];
-    const char* message = error_message_[0] ? error_message_ : "Error";
-    std::snprintf(error_display, sizeof(error_display), "%s", message);
-    ui_manager_->grinding_screen.update_target_weight_text(error_display);
-    ui_manager_->grinding_screen.update_current_weight(error_grind_weight_);
-    ui_manager_->grinding_screen.update_progress(error_grind_progress_);
+    if (pulse_button_) {
+        lv_obj_add_flag(pulse_button_, LV_OBJ_FLAG_HIDDEN);
+    }
+    ui_manager_->fault_screen.set_fault(fault_, peak_weight_g_);
 }
 
 void GrindingUIController::enter_menu_state() {

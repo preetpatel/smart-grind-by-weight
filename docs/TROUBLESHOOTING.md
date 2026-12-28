@@ -8,7 +8,7 @@
 - [PlatformIO Project Initialization Issues](#platformio-project-initialization-issues)
 - [Grind Timeout Screen](#grind-timeout-screen)
 - [Unreliable Pulse Corrections](#unreliable-pulse-corrections)
-- [False Negative Weight (`Err: neg wt`)](#false-negative-weight-err-neg-wt)
+- [Lost the Cup's Weight](#lost-the-cups-weight)
 - [Unexplained Reboots](#unexplained-reboots)
 - [Getting Diagnostic Reports](#getting-diagnostic-reports)
 
@@ -234,11 +234,11 @@ Motor response latency mismatch between firmware settings and actual hardware ch
 
 ---
 
-## False Negative Weight (`Err: neg wt`)
+## Lost the Cup's Weight
 
 ### Symptom
 
-A grind stops with `Err: neg wt` and a large negative weight (−90 g to −200 g), usually as the motor stops or during a correction pulse. The cup was never touched.
+A grind stops with *Lost the cup's weight*, usually as the motor stops or during a correction pulse, and the cup was never touched. Version 1.7.5 and earlier show `Err: neg wt` and a large negative weight (−90 g to −200 g) instead.
 
 ### Cause
 
@@ -252,7 +252,7 @@ In the grind log this is a weight frozen at one exact value for 400–480 ms, st
 - Route the HX711 cable away from the relay and motor wiring, and keep it short.
 - At the HX711 end, fit a 10 kΩ resistor from SCK to GND and a 100 nF capacitor across VCC and GND.
 
-If the grind now stops with `Err: no scale` instead, the interference is lasting longer than the firmware can wait out (1.5 s) and the wiring needs attention.
+If the grind now stops with *Scale stopped responding* (`Err: no scale` in 1.7.5) instead, the interference is lasting longer than the firmware can wait out (1.5 s) and the wiring needs attention.
 
 ---
 
@@ -293,7 +293,7 @@ The `Previous boot died in` line narrows it further, because the two largest cur
 **If the kind is `BROWNOUT` or `POWER_ON`:**
 - Check what the ESP32 is powered from. Tapping the grinder's own supply works only if that rail can carry WiFi TX bursts (~350 mA peaks) on top of the relay coil.
 - Add bulk capacitance across the 5 V input, or move the board to its own supply.
-- A grind that dies with `Err: neg wt` at −90 g or lower is usually a different fault: see [False Negative Weight](#false-negative-weight-err-neg-wt).
+- A grind that stops with *Lost the cup's weight* while the cup is untouched is usually a different fault: see [Lost the Cup's Weight](#lost-the-cups-weight).
 
 **If the kind is `PANIC` or a watchdog:** it is a firmware fault. Include the whole `[BOOT HISTORY]` block in a GitHub issue — the state, phase and heap figures are what make it reproducible.
 

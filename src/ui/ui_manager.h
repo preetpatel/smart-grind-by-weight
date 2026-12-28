@@ -13,6 +13,7 @@
 #include "screens/calibration_screen.h"
 #include "screens/confirm_screen.h"
 #include "screens/purge_confirm_screen.h"
+#include "screens/fault_screen.h"
 #include "screens/brew_entry_screen.h"
 #include "screens/ota_screen.h"
 #include "screens/ota_update_failed_screen.h"
@@ -114,6 +115,7 @@ public:
     CalibrationScreen calibration_screen;
     ConfirmScreen confirm_screen;
     PurgeConfirmScreen purge_confirm_screen;
+    FaultScreen fault_screen;
     BrewEntryScreen brew_entry_screen;
     AutoTuneScreen autotune_screen;
     OTAScreen ota_screen;

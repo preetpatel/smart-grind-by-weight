@@ -32,7 +32,7 @@ void GrindController::init(WeightSensor* lc, Grinder* gr, Preferences* prefs) {
     mode = GrindMode::WEIGHT;
     grinder_purge_mode_for_session = static_cast<GrinderPurgeMode>(GRIND_PURGE_MODE_DEFAULT);
     grinder_purge_amount_g_for_session = GRIND_PURGE_AMOUNT_DEFAULT_G;
-    last_error_message[0] = '\0';
+    last_fault_ = GrindFault::NONE;
     last_session_result_ = GrindSessionResult::UNKNOWN;
     control_loop_paused_ = false;
 
@@ -174,7 +174,7 @@ void GrindController::start_grind(float target, uint32_t time_ms, GrindMode grin
     // Reset flash operation flag for new grind
     session_end_flash_queued = false;
 
-    last_error_message[0] = '\0';
+    last_fault_ = GrindFault::NONE;
 
     session_descriptor.mode = mode;
     session_descriptor.target_weight = target_weight;
@@ -229,7 +229,7 @@ void GrindController::return_to_idle() {
         target_time_ms = 0;
         grinder_purge_mode_for_session = static_cast<GrinderPurgeMode>(GRIND_PURGE_MODE_DEFAULT);
         grinder_purge_amount_g_for_session = GRIND_PURGE_AMOUNT_DEFAULT_G;
-        last_error_message[0] = '\0';
+        last_fault_ = GrindFault::NONE;
         if (active_strategy) {
             active_strategy->on_exit(session_descriptor, strategy_context);
             active_strategy = nullptr;
@@ -253,7 +253,7 @@ void GrindController::stop_grind() {
     target_time_ms = 0;
     grinder_purge_mode_for_session = static_cast<GrinderPurgeMode>(GRIND_PURGE_MODE_DEFAULT);
     grinder_purge_amount_g_for_session = GRIND_PURGE_AMOUNT_DEFAULT_G;
-    last_error_message[0] = '\0';
+    last_fault_ = GrindFault::NONE;
     if (active_strategy) {
         active_strategy->on_exit(session_descriptor, strategy_context);
         active_strategy = nullptr;
@@ -596,14 +596,14 @@ void GrindController::update() {
         phase != GrindPhase::TARE_CONFIRM &&
         phase != GrindPhase::TIME_ADDITIONAL_PULSE &&
         grinder->is_motor_settled() &&
-        loop_data.current_weight < -1.0f) {
+        loop_data.current_weight < GRIND_NEGATIVE_WEIGHT_LIMIT_G) {
         timeout_phase = phase;
         grinder->stop();
         last_session_result_ = GrindSessionResult::ERROR;
 
         queue_log_message("--- NEGATIVE WEIGHT FAILSAFE TRIGGERED: %.2fg in phase %s ---\n",
                          loop_data.current_weight, get_phase_name(timeout_phase));
-        set_error_message("Err: neg wt");
+        last_fault_ = GrindFault::WEIGHT_LOST;
         switch_phase(GrindPhase::TIMEOUT, loop_data);
     }
     // Stale-sample failsafe: the HX711 driver now rejects frames from a stalled ADC
@@ -622,7 +622,7 @@ void GrindController::update() {
 
         queue_log_message("--- STALE SAMPLE FAILSAFE TRIGGERED: no load cell sample for %lums in phase %s ---\n",
                          (unsigned long)weight_sensor->ms_since_last_sample(), get_phase_name(timeout_phase));
-        set_error_message("Err: no scale");
+        last_fault_ = GrindFault::SCALE_SILENT;
         switch_phase(GrindPhase::TIMEOUT, loop_data);
     }
     // Only check timeout during active grinding phases, not during completion states or user confirmation
@@ -632,17 +632,7 @@ void GrindController::update() {
         last_session_result_ = GrindSessionResult::TIMEOUT;
         
         queue_log_message("--- GRIND TIMEOUT in phase %s ---\n", get_phase_name(timeout_phase));
-        char timeout_msg[32];
-        const char* phase_name = get_phase_name(timeout_phase);
-        if (phase_name && phase_name[0]) {
-            char phase_short[5];
-            strncpy(phase_short, phase_name, sizeof(phase_short) - 1);
-            phase_short[sizeof(phase_short) - 1] = '\0';
-            snprintf(timeout_msg, sizeof(timeout_msg), "Timeout:%s", phase_short);
-        } else {
-            snprintf(timeout_msg, sizeof(timeout_msg), "Timeout");
-        }
-        set_error_message(timeout_msg);
+        last_fault_ = GrindFault::TOOK_TOO_LONG;
         switch_phase(GrindPhase::TIMEOUT, loop_data);
     }
 }
@@ -686,7 +676,7 @@ void GrindController::final_measurement(const GrindLoopData& loop_data) {
 
     if (mode == GrindMode::WEIGHT && target_weight >= 1.0f && final_weight < NO_WEIGHT_DELIVERED_THRESHOLD_G) {
         timeout_phase = GrindPhase::FINAL_SETTLING;
-        set_error_message("Err: no wt");
+        last_fault_ = GrindFault::NO_COFFEE;
         last_session_result_ = GrindSessionResult::ERROR;
         switch_phase(GrindPhase::TIMEOUT, loop_data);
         return;
@@ -844,13 +834,7 @@ void GrindController::switch_phase(GrindPhase new_phase, const GrindLoopData& lo
             last_session_result_ = GrindSessionResult::TIMEOUT;
         }
         event_data.event = UIGrindEvent::TIMEOUT;
-        if (last_error_message[0] == '\0') {
-            set_error_message("Error");
-        }
-        event_data.error_message = last_error_message;
-        // Use non-blocking high latency weight instead of precision settled weight
-        event_data.error_weight = weight_sensor ? weight_sensor->get_weight_high_latency() : 0.0f;
-        event_data.error_progress = get_progress_percent();
+        event_data.fault = (last_fault_ == GrindFault::NONE) ? GrindFault::UNKNOWN : last_fault_;
     } else if (new_phase == GrindPhase::IDLE) {
         event_data.event = UIGrindEvent::STOPPED;
     }
@@ -1091,15 +1075,6 @@ void GrindController::process_queued_log_messages() {
         // Output the message using LOG_BLE on Core 1
         LOG_BLE("%s", log_msg.message);
     }
-}
-
-void GrindController::set_error_message(const char* message) {
-    if (!message || !message[0]) {
-        last_error_message[0] = '\0';
-        return;
-    }
-    strncpy(last_error_message, message, sizeof(last_error_message) - 1);
-    last_error_message[sizeof(last_error_message) - 1] = '\0';
 }
 
 void GrindController::start_additional_pulse() {

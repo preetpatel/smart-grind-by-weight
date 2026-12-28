@@ -83,6 +83,7 @@ void UIManager::create_ui() {
     calibration_screen.create();
     confirm_screen.create();
     purge_confirm_screen.create();
+    fault_screen.create();
     brew_entry_screen.create();
     autotune_screen.create();
     ota_screen.create();
@@ -204,6 +205,7 @@ void UIManager::switch_to_state(UIState new_state) {
     calibration_screen.hide();
     confirm_screen.hide();
     purge_confirm_screen.hide();
+    fault_screen.hide();
     brew_entry_screen.hide();
     autotune_screen.hide();
     ota_screen.hide();
@@ -236,7 +238,7 @@ void UIManager::switch_to_state(UIState new_state) {
             break;
 
         case UIState::GRIND_TIMEOUT:
-            grinding_screen.show();
+            fault_screen.show();
             break;
 
         case UIState::MENU:
@@ -256,28 +258,21 @@ void UIManager::switch_to_state(UIState new_state) {
             break;
 
         case UIState::PURGE_CONFIRM: {
-            // Calculate and set dynamic message based on elapsed time
-            char message_buffer[128];
-            if (grind_controller && hardware_manager) {
-                if (!grind_controller->get_grinder_purged_since_boot()) {
-                    // First grind since boot
-                    snprintf(message_buffer, sizeof(message_buffer),
-                             "Previous grind time unknown. Remove the purge grinds if desired.");
-                } else {
-                    // Calculate elapsed time
-                    uint64_t current_ms = esp_timer_get_time() / 1000;
-                    uint64_t last_purge_ms = grind_controller->get_last_purge_runtime_ms();
-                    uint64_t elapsed_ms = current_ms - last_purge_ms;
-                    float elapsed_hours = elapsed_ms / 3600000.0f;
-                    int hours = (int)elapsed_hours;
+            char message_buffer[96];
+            WeightSensor* sensor = hardware_manager ? hardware_manager->get_weight_sensor() : nullptr;
+            const float purged_g = sensor ? sensor->get_display_weight() : 0.0f;
+            int written = snprintf(message_buffer, sizeof(message_buffer),
+                                   "%.1f g of old grounds came out.", static_cast<double>(purged_g));
 
-                    snprintf(message_buffer, sizeof(message_buffer),
-                             "Last grind >%dh ago. Remove the purge grinds if desired.", hours);
+            // Age is only known for grinds since boot, and only worth quoting in whole hours.
+            if (grind_controller && grind_controller->get_grinder_purged_since_boot()) {
+                const uint64_t now_ms = esp_timer_get_time() / 1000;
+                const int hours = static_cast<int>(
+                    (now_ms - grind_controller->get_last_purge_runtime_ms()) / 3600000ULL);
+                if (hours >= 1) {
+                    snprintf(message_buffer + written, sizeof(message_buffer) - written,
+                             " Last grind was over %d h ago.", hours);
                 }
-            } else {
-                // Fallback message
-                snprintf(message_buffer, sizeof(message_buffer),
-                         "Remove the purge grinds if desired.");
             }
 
             purge_confirm_screen.set_message(message_buffer);
